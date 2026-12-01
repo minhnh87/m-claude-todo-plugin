@@ -1,18 +1,15 @@
 #!/usr/bin/env python3
 """Stop hook: lấy các dòng `TODO: ...` trong lượt trả lời vừa xong của Claude, thêm vào Todo của m-workplace (glukus).
 
-Quy ước viết TODO nằm ở instructions.md của plugin. Dữ liệu theo docs/features/todo.md của m-workplace:
-  m-workplace-todo            {"items": [{id, text, tag, due, desc}]}
-  m-workplace-todo-desc-<id>  mô tả thô của một việc
-Mỗi việc đẩy được ghi vào sent.jsonl. Đẩy lỗi (mạng, key) thì việc nằm ở pending.jsonl và được đẩy lại ở lần chạy sau.
+Quy ước viết TODO nằm ở instructions.md của plugin. Dữ liệu đi qua Todo API của signal-api (docs/todo-api.md):
+  POST /redisorj32hro32h/todo  {text: "[project] ...", tags: ["claude", project], desc, unique: true}
+Server tạo id và bỏ qua việc trùng tên với một việc chưa xong. Mỗi việc đẩy được ghi vào sent.jsonl. Đẩy lỗi (mạng, key) thì việc nằm ở pending.jsonl và được đẩy lại ở lần chạy sau.
 Hook không bao giờ chặn Claude: lỗi gì cũng thoát 0.
 """
 import json
 import os
 import re
 import sys
-import time
-import urllib.parse
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -20,9 +17,9 @@ from pathlib import Path
 API = os.environ.get('MW_TODO_API', 'https://glukus.io.vn/redisorj32hro32h')
 CONF = Path(os.environ.get('MW_TODO_CONF', Path.home() / '.config' / 'm-workplace'))
 KEY_FILE, PENDING, SENT = CONF / 'api-key', CONF / 'pending.jsonl', CONF / 'sent.jsonl'
-TD_KEY, TD_DESC_KEY = 'm-workplace-todo', 'm-workplace-todo-desc-'
 TAG = 'claude'
 
+PROJECT_RE = re.compile(r'^\[([^\]]+)\]')  # "[project] ..." ở đầu tên việc
 TODO_RE = re.compile(r'^\s*(?:[-*]\s+|\d+[.)]\s+)?(?:\*\*)?TODO:(?:\*\*)?\s*(.+?)\s*$')
 FENCE_RE = re.compile(r'^\s*(```|~~~)')
 
@@ -78,25 +75,19 @@ def call(path, api_key, body=None):
         return json.loads(res.read() or b'{}')
 
 
+def tags_of(text):
+    """Nhóm của một việc: claude và tên project ở đầu tên việc. Tính từ text nên việc cũ trong pending.jsonl cũng có nhóm project."""
+    m = PROJECT_RE.match(text)
+    return [TAG, m.group(1).strip()] if m else [TAG]
+
+
 def push(todos, api_key):
-    """Đọc danh sách mới nhất, thêm việc chưa có (so tên), ghi mô tả trước rồi mới ghi danh sách. Trả về số việc thêm."""
-    raw = call('/get?key=' + urllib.parse.quote(TD_KEY), api_key).get('data') or ''
-    items = json.loads(raw)['items'] if raw else []
-    if not isinstance(items, list):
-        raise ValueError('dữ liệu todo trên đám mây bị hỏng')
-    have = {i.get('text', '').strip().lower() for i in items}
-    next_id = max([int(time.time() * 1000)] + [i.get('id', 0) + 1 for i in items])  # id là mili giây tạo, không trùng
-    added = []
+    """Thêm từng việc qua POST /todo; server bỏ qua việc trùng tên với việc chưa xong (unique). Trả về số việc thêm."""
+    added = 0
     for t in todos:
-        if t['text'].strip().lower() in have:
-            continue
-        have.add(t['text'].strip().lower())
-        call('/set', api_key, {'key': TD_DESC_KEY + str(next_id), 'value': t['desc']})
-        added.append({'id': next_id, 'text': t['text'], 'tag': TAG, 'due': '', 'desc': True})
-        next_id += 1
-    if added:
-        call('/set', api_key, {'key': TD_KEY, 'value': json.dumps({'items': items + added}, ensure_ascii=False)})
-    return len(added)
+        res = call('/todo', api_key, {'text': t['text'], 'tags': tags_of(t['text']), 'desc': t['desc'], 'unique': True})
+        added += res['data']['created']
+    return added
 
 
 def read_jsonl(path):
@@ -123,7 +114,7 @@ def main():
     project = Path(cwd).name
     now = datetime.now().strftime('%Y-%m-%d %H:%M')
     # Dòng đã mở đầu bằng [tên project] (việc thuộc project khác cwd) thì giữ nguyên, không thêm tên project hiện tại.
-    new = [{'text': t if t.startswith('[') else f'[{project}] {t}',
+    new = [{'text': t if PROJECT_RE.match(t) else f'[{project}] {t}',
             'desc': f'{t}\n\nProject: {cwd}\nSession: {session}\nLúc: {now}\nMở lại: cd {cwd} && claude -r {session}'}
            for t in texts]
     pending = read_jsonl(PENDING)
