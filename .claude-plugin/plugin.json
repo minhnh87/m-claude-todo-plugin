@@ -1,0 +1,6 @@
+{
+  "name": "mw-todo",
+  "description": "Tự lưu các dòng TODO: trong câu trả lời của Claude vào Todo của m-workplace (glukus)",
+  "version": "1.0.0",
+  "author": { "name": "minh" }
+}

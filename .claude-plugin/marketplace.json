@@ -1,0 +1,11 @@
+{
+  "name": "minh-personal",
+  "owner": { "name": "minh" },
+  "plugins": [
+    {
+      "name": "mw-todo",
+      "source": "./",
+      "description": "Tự lưu các dòng TODO: trong câu trả lời của Claude vào Todo của m-workplace (glukus)"
+    }
+  ]
+}
